@@ -18,7 +18,7 @@
 // unix socket and exits, closing Chrome, after IDLE_MS without a request.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request, createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
@@ -153,13 +153,17 @@ function chromeBinary() {
   // An installed Chrome first: on Ubuntu its AppArmor profile allows the sandbox,
   // which a Playwright headless shell is denied.
   const found = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+  // Then a Chrome on PATH, such as one from a Nix profile, which the fixed paths miss.
+  for (const d of (process.env.PATH || "").split(":").filter(isAbsolute)) {
+    for (const name of ["google-chrome", "chromium"]) found.push(join(d, name));
+  }
   for (const root of [join(homedir(), "Library/Caches/ms-playwright"), join(homedir(), ".cache/ms-playwright")]) {
     if (!existsSync(root)) continue;
     for (const d of readdirSync(root).filter((n) => n.startsWith("chromium_headless_shell-")).sort().reverse()) {
       for (const sub of readdirSync(join(root, d))) found.push(join(root, d, sub, "chrome-headless-shell"));
     }
   }
-  const bin = found.find((p) => existsSync(p));
+  const bin = found.find((p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } });
   if (!bin) throw new Error("no headless Chrome on this machine (HTML_CHROME picks one)");
   return bin;
 }
@@ -363,7 +367,7 @@ function workerFile() {
 function start(argv) {
   const opts = { stdio: "ignore", detached: true };
   if (process.platform === "linux" && existsSync("/run/systemd/system")) {
-    const env = ["HERDR_HTML_DIR", "HTML_CHROME"].filter((k) => process.env[k]).map((k) => `--setenv=${k}=${process.env[k]}`);
+    const env = ["HERDR_HTML_DIR", "HTML_CHROME", "PATH"].filter((k) => process.env[k]).map((k) => `--setenv=${k}=${process.env[k]}`);
     const unit = spawn("systemd-run", ["--user", "--collect", "--quiet", `--unit=herdr-html-${Date.now()}`, ...env, "--", ...argv], opts);
     unit.on("error", () => spawn(argv[0], argv.slice(1), opts).unref());
     unit.unref();
